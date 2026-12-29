@@ -2,6 +2,9 @@ package geass
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,11 +42,11 @@ func TestARequest(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		answer(w, 200, `{"ok": true, "created": [{"kind": "app", "name": "web"}], "aNewField": 1}`)
 	})
-	got, err := client.Templates.Deploy(t.Context(), "a/b", &TemplateDeployParams{Project: "p1", Environment: "production"})
+	got, err := client.Templates.Deploy(t.Context(), "a b", &TemplateDeployParams{Project: "p1", Environment: "production"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if method != "POST" || path != "/api/v1/templates/a%2Fb/deploy" || auth != "Bearer gsw_test" {
+	if method != "POST" || path != "/api/v1/templates/a%20b/deploy" || auth != "Bearer gsw_test" {
 		t.Errorf("sent %s %s with %q", method, path, auth)
 	}
 	if want := map[string]any{"project": "p1", "environment": "production"}; !reflect.DeepEqual(body, want) {
@@ -191,7 +194,176 @@ func TestTheAddress(t *testing.T) {
 			t.Errorf("%q: %v", address, err)
 		}
 	}
+	if _, err := New("http://192.168.1.10", "t"); err == nil || !strings.Contains(err.Error(), "WithInsecureHTTP") {
+		t.Errorf("the error does not say how to choose it: %v", err)
+	}
+	if _, err := New("http://192.168.1.10", "t", WithInsecureHTTP()); err != nil {
+		t.Error(err)
+	}
 	if _, err := New("https://geass.example.com", " "); err == nil {
 		t.Error("a client without a token was made")
+	}
+}
+
+func TestANameIsOnlyAName(t *testing.T) {
+	asked := 0
+	client := serve(t, func(w http.ResponseWriter, _ *http.Request) { asked++; answer(w, 200, `{}`) })
+	for _, name := range []string{"", ".", "..", "a/b", `a\b`, "a?b", "a#b", "a%b"} {
+		if _, err := client.Apps.Get(t.Context(), name); err == nil {
+			t.Errorf("%q was taken as a name", name)
+		}
+	}
+	if asked != 0 {
+		t.Errorf("%d requests were sent", asked)
+	}
+	if _, err := client.Users.Delete(t.Context(), "ada+ci@example.com"); err != nil {
+		t.Error(err)
+	}
+}
+
+type sendWith func(*http.Request) (*http.Response, error)
+
+func (f sendWith) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestARedirectIsFollowedOnTheSameServerOnly(t *testing.T) {
+	for to, follows := range map[string]bool{
+		"https://geass.example.com/moved":      true,
+		"https://geass.example.com:443/moved":  true,
+		"http://geass.example.com/moved":       false,
+		"https://geass.example.com:8443/moved": false,
+		"https://other.example.com/moved":      false,
+	} {
+		requests := 0
+		client, err := New("https://geass.example.com", "t", WithHTTPClient(&http.Client{Transport: sendWith(func(*http.Request) (*http.Response, error) {
+			requests++
+			rec := httptest.NewRecorder()
+			if requests == 1 {
+				rec.Header().Set("Location", to)
+				rec.WriteHeader(http.StatusTemporaryRedirect)
+			} else {
+				answer(rec, 200, `{}`)
+			}
+			return rec.Result(), nil
+		})}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Projects.List(t.Context())
+		if (err == nil) != follows || (requests == 2) != follows {
+			t.Errorf("%s: %d requests, %v", to, requests, err)
+		}
+	}
+}
+
+func TestASecretIsSentAsItIsOnlyToAGeassThatTakesItSo(t *testing.T) {
+	mine, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasKey := `{"publicKey": "` + base64.StdEncoding.EncodeToString(mine.PublicKey().Bytes()) + `"}`
+	for name, c := range map[string]struct {
+		status       int
+		body         string
+		sent, sealed bool
+	}{
+		"it keeps secrets itself, or is too old to have keys": {404, `{"error": "no", "code": "not_found"}`, true, false},
+		"it has a key":                      {200, hasKey, true, true},
+		"it is hosted and has no key yet":   {404, `{"error": "no", "code": "secrets_key_missing"}`, false, false},
+		"its key is empty":                  {200, `{}`, false, false},
+		"it could not read the key":         {500, `{"error": "no", "code": "internal_error"}`, false, false},
+		"something else answered":           {404, `<html>`, false, false},
+		"the token may not ask for the key": {403, `{"error": "no", "code": "missing_scope"}`, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			var values []string
+			client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/secrets/key" {
+					reads++
+					answer(w, c.status, c.body)
+					return
+				}
+				var body struct{ Value string }
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				values = append(values, body.Value)
+				answer(w, 200, `{"ok": true}`)
+			})
+			client.retries = 0
+			for range 2 {
+				if _, err := client.Apps.SetSecret(t.Context(), "web", "KEY", "s3cret"); (err == nil) != c.sent {
+					t.Fatalf("got %v", err)
+				}
+			}
+			if !c.sent {
+				if len(values) != 0 {
+					t.Errorf("sent %q", values)
+				}
+				return
+			}
+			if reads != 1 || len(values) != 2 {
+				t.Errorf("the key was read %d times for %d secrets", reads, len(values))
+			}
+			for _, value := range values {
+				if strings.HasPrefix(value, "gsenc1:") != c.sealed || !c.sealed && value != "s3cret" {
+					t.Errorf("sent %q", value)
+				}
+			}
+		})
+	}
+}
+
+func TestAServerThatHadAKeyIsNotSentASecretWithoutOne(t *testing.T) {
+	mine, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, writes := 0, 0
+	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/secrets/key" {
+			writes++
+			answer(w, 200, `{"ok": true}`)
+			return
+		}
+		if reads++; reads > 1 {
+			answer(w, 404, `{"error": "no", "code": "not_found"}`)
+			return
+		}
+		answer(w, 200, `{"publicKey": "`+base64.StdEncoding.EncodeToString(mine.PublicKey().Bytes())+`"}`)
+	})
+	if _, err := client.Apps.SetSecret(t.Context(), "web", "KEY", "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	client.sealing.readUntil = time.Now().Add(-time.Second)
+	if _, err := client.Apps.SetSecret(t.Context(), "web", "KEY", "s3cret"); err == nil || reads != 2 || writes != 1 {
+		t.Errorf("%d reads and %d writes: %v", reads, writes, err)
+	}
+}
+
+func TestASecretIsEncryptedForItsServiceWhenTheServersOpenThat(t *testing.T) {
+	mine, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.StdEncoding.EncodeToString(mine.PublicKey().Bytes())
+	for body, prefix := range map[string]string{
+		`{"publicKey": "` + key + `"}`:              "gsenc1:",
+		`{"publicKey": "` + key + `", "format": 1}`: "gsenc1:",
+		`{"publicKey": "` + key + `", "format": 2}`: "gsenc2:",
+	} {
+		client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/secrets/key" {
+				answer(w, 200, body)
+				return
+			}
+			var sent struct{ Value string }
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			if !strings.HasPrefix(sent.Value, prefix) {
+				t.Errorf("sent %q for %s", sent.Value, body)
+			}
+			answer(w, 200, `{"ok": true}`)
+		})
+		if _, err := client.Apps.SetSecret(t.Context(), "web", "KEY", "s3cret"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

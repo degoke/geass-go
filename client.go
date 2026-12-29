@@ -27,8 +27,8 @@ import (
 	"time"
 )
 
-// SDKVersion is the version of this package.
-const SDKVersion = "0.2.0"
+// SDKVersion is the version of this package, which is the version of the Geass release that it comes from.
+const SDKVersion = "0.1.0"
 
 const (
 	defaultTimeout = 60 * time.Second
@@ -48,6 +48,8 @@ type Client struct {
 	organization string
 	retries      int
 	userAgent    string
+	insecureHTTP bool
+	sealing      sealingKey
 }
 
 // Option changes a new client.
@@ -62,15 +64,16 @@ func WithOrganization(name string) Option { return func(c *Client) { c.organizat
 // WithRetries is how many times a request that failed for the moment is sent again. The default is 2.
 func WithRetries(n int) Option { return func(c *Client) { c.retries = max(n, 0) } }
 
+// WithInsecureHTTP allows an http address of another computer. Others on the network can then read the token and all that is
+// sent, so use it only for a Geass without a certificate, on a network that you trust.
+func WithInsecureHTTP() Option { return func(c *Client) { c.insecureHTTP = true } }
+
 // New returns a client for the dashboard at an address such as https://geass.example.com. The address must be https,
-// except on this computer, so that the token is not sent in the clear.
+// except on this computer or with WithInsecureHTTP, so that the token is not sent in the clear.
 func New(address, token string, options ...Option) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(address), "/"))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, fmt.Errorf("geass: %q is not the address of a dashboard, such as https://geass.example.com", address)
-	}
-	if u.Scheme == "http" && !isLocal(u.Hostname()) {
-		return nil, errors.New("geass: the address must start with https://, or the token is sent in the clear")
 	}
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("geass: a token is needed: make one in the dashboard, in Settings > Tokens")
@@ -82,12 +85,60 @@ func New(address, token string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
+	if u.Scheme == "http" && !c.insecureHTTP && !isLocal(u.Hostname()) {
+		return nil, errors.New("geass: the address must start with https://, or the token is sent in the clear. For a Geass without a certificate, on a network that you trust, use WithInsecureHTTP")
+	}
+	sender := *c.http
+	if sender.CheckRedirect == nil {
+		sender.CheckRedirect = onlySameServer
+	}
+	c.http = &sender
 	c.services = newServices(c)
 	return c, nil
 }
 
 func isLocal(host string) bool {
 	return host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+var errRedirect = errors.New("the server redirects to another address, which was not asked")
+
+// onlySameServer follows a redirect only to the server that sent it: a request carries the token, and can carry a secret.
+func onlySameServer(req *http.Request, via []*http.Request) error {
+	from, to := via[len(via)-1].URL, req.URL
+	encrypts := from.Scheme == "http" && to.Scheme == "https"
+	if len(via) >= 10 || !strings.EqualFold(from.Hostname(), to.Hostname()) || !encrypts && (from.Scheme != to.Scheme || portOf(from) != portOf(to)) {
+		return fmt.Errorf("%w: %s://%s", errRedirect, to.Scheme, to.Host)
+	}
+	return nil
+}
+
+func portOf(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// checkPath refuses a path with a name that is not one. The server decodes a path before it reads it, so a name with a
+// slash in it would be the path of something else.
+func checkPath(path string) error {
+	for _, escaped := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		name, err := url.PathUnescape(escaped)
+		if err != nil {
+			return fmt.Errorf("geass: %w", err)
+		}
+		if name == "" {
+			return errors.New("geass: a name is missing")
+		}
+		if name == "." || name == ".." || strings.ContainsAny(name, `/\?#%`) {
+			return fmt.Errorf("geass: %q is not a name: a name has none of / \\ ? # %%", name)
+		}
+	}
+	return nil
 }
 
 // Ptr is a pointer to a value, for the optional fields of a request.
@@ -181,6 +232,9 @@ func stream[T any](ctx context.Context, c *Client, path string, query url.Values
 
 // send makes a request, again if it failed for the moment, and answers a success only.
 func (c *Client) send(ctx context.Context, client *http.Client, method, path string, query url.Values, body any, accept string) (*http.Response, error) {
+	if err := checkPath(path); err != nil {
+		return nil, err
+	}
 	var raw []byte
 	if body != nil {
 		var err error
@@ -214,7 +268,7 @@ func (c *Client) send(ctx context.Context, client *http.Client, method, path str
 		again := attempt < c.retries && ctx.Err() == nil
 		if err != nil {
 			err = fmt.Errorf("geass: %w", err)
-			again = again && method == http.MethodGet
+			again = again && method == http.MethodGet && !errors.Is(err, errRedirect)
 		} else {
 			again = again && canRetry(method, resp.StatusCode)
 			if after, asked := retryAfter(resp); asked {
