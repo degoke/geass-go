@@ -174,7 +174,7 @@ type AppCreateParams struct {
 	Code *string `json:"code,omitempty"`
 	// For a git source: the directory to build
 	Context *string `json:"context,omitempty"`
-	// The CPU it reserves, one of 100m, 250m, 500m, 1 or 2 (default 100m)
+	// The CPU it reserves, one of 100m, 250m, 500m, 1, 2, 4 or 8 (default 100m)
 	CPU *string `json:"cpu,omitempty"`
 	// With cpuRequest, instead of cpu and cpuMax: the exact most CPU it may use, of any size, not below cpuRequest
 	CPULimit *string `json:"cpuLimit,omitempty"`
@@ -198,7 +198,7 @@ type AppCreateParams struct {
 	Image *string `json:"image,omitempty"`
 	// With autoscaling: the most copies
 	MaxReplicas *int `json:"maxReplicas,omitempty"`
-	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi or 4Gi (default 128Mi)
+	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi, 4Gi, 8Gi, 16Gi or 32Gi (default 128Mi)
 	Memory *string `json:"memory,omitempty"`
 	// With memoryRequest, instead of memory and memoryMax: the exact most memory it may use, of any size, not below memoryRequest
 	MemoryLimit *string `json:"memoryLimit,omitempty"`
@@ -263,7 +263,7 @@ type AppUpdateParams struct {
 	Commit *string `json:"commit,omitempty"`
 	// For a Git service: the directory to build
 	Context *string `json:"context,omitempty"`
-	// The CPU it reserves, one of 100m, 250m, 500m, 1 or 2
+	// The CPU it reserves, one of 100m, 250m, 500m, 1, 2, 4 or 8
 	CPU *string `json:"cpu,omitempty"`
 	// With cpuRequest, instead of cpu and cpuMax: the exact most CPU it may use, of any size, not below cpuRequest
 	CPULimit *string `json:"cpuLimit,omitempty"`
@@ -301,7 +301,7 @@ type AppUpdateParams struct {
 	LivenessTimeout *int `json:"livenessTimeout,omitempty"`
 	// With autoscaling: the most copies
 	MaxReplicas *int `json:"maxReplicas,omitempty"`
-	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi or 4Gi
+	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi, 4Gi, 8Gi, 16Gi or 32Gi
 	Memory *string `json:"memory,omitempty"`
 	// With memoryRequest, instead of memory and memoryMax: the exact most memory it may use, of any size, not below memoryRequest
 	MemoryLimit *string `json:"memoryLimit,omitempty"`
@@ -891,7 +891,7 @@ type DatabaseCreateParams struct {
 	ClusterSize *string `json:"clusterSize,omitempty"`
 	// For an external database: the cloud connection
 	ConnectionRef *string `json:"connectionRef,omitempty"`
-	// The CPU it reserves, one of 100m, 250m, 500m, 1 or 2
+	// The CPU it reserves, one of 100m, 250m, 500m, 1, 2, 4 or 8
 	CPU *string `json:"cpu,omitempty"`
 	// The name of the database in the server
 	DatabaseName *string `json:"databaseName,omitempty"`
@@ -905,7 +905,9 @@ type DatabaseCreateParams struct {
 	HighAvailability *bool `json:"highAvailability,omitempty"`
 	// For a database that Geass connects to: its address
 	Host *string `json:"host,omitempty"`
-	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi or 4Gi
+	// For Redis: keep its data on a disk. Default: true. With false, a restart empties it
+	KeepData *bool `json:"keepData,omitempty"`
+	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi, 4Gi, 8Gi, 16Gi or 32Gi. MySQL needs at least 512Mi
 	Memory *string `json:"memory,omitempty"`
 	// For an external database: Create or Connect
 	Mode *string `json:"mode,omitempty"`
@@ -913,6 +915,8 @@ type DatabaseCreateParams struct {
 	Name *string `json:"name,omitempty"`
 	// For a database that Geass connects to: the password. It is never returned
 	Password *string `json:"password,omitempty"`
+	// For MySQL without high availability: turn on performance_schema, which uses about 230 MB of memory. Default: false
+	PerformanceSchema *bool `json:"performanceSchema,omitempty"`
 	// InCluster (the default) or External, for a database that something else runs
 	Placement *string `json:"placement,omitempty"`
 	// For a database that Geass connects to: its port
@@ -969,16 +973,20 @@ type DatabaseUpdateParams struct {
 	Backups *string `json:"backups,omitempty"`
 	// For PlanetScale: the size, before the database is created
 	ClusterSize *string `json:"clusterSize,omitempty"`
-	// The CPU it reserves, one of 100m, 250m, 500m, 1 or 2
+	// The CPU it reserves, one of 100m, 250m, 500m, 1, 2, 4 or 8
 	CPU *string `json:"cpu,omitempty"`
 	// For a database that Geass connects to: the name of the database
 	DatabaseName *string `json:"databaseName,omitempty"`
 	// For a database that Geass connects to: its address
 	Host *string `json:"host,omitempty"`
-	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi or 4Gi
+	// For Redis: keep its data on a disk. The change to false deletes the data at the next deploy
+	KeepData *bool `json:"keepData,omitempty"`
+	// The memory it reserves, one of 128Mi, 256Mi, 512Mi, 1Gi, 2Gi, 4Gi, 8Gi, 16Gi or 32Gi. MySQL needs at least 512Mi
 	Memory *string `json:"memory,omitempty"`
 	// For a database that Geass connects to: the password. It is never returned
 	Password *string `json:"password,omitempty"`
+	// For MySQL without high availability: turn on performance_schema, which uses about 230 MB of memory
+	PerformanceSchema *bool `json:"performanceSchema,omitempty"`
 	// For a database that Geass connects to: its port
 	Port *int `json:"port,omitempty"`
 	// The size of its disk, such as 10Gi. It can grow and not shrink
@@ -1234,8 +1242,14 @@ func (s *PoolsService) Create(ctx context.Context, params *PoolCreateParams) (*N
 	return call[Named](ctx, s.client, http.MethodPost, "/pools", nil, bodyOf(params))
 }
 
+// PoolDeleteParams are what Delete can be told.
+type PoolDeleteParams struct {
+	// Delete the data that is on no other server. Without it, a server with the only copy of data is not removed
+	DeleteData *bool `json:"deleteData,omitempty"`
+}
+
 // Delete: delete a pool, its nodes and their machines. Scope: compute:write.
-func (s *PoolsService) Delete(ctx context.Context, name string) (*Named, error) {
+func (s *PoolsService) Delete(ctx context.Context, name string, params *PoolDeleteParams) (*Named, error) {
 	return call[Named](ctx, s.client, http.MethodDelete, "/pools/"+url.PathEscape(name), nil, map[string]any{"confirmName": name})
 }
 
@@ -1596,6 +1610,32 @@ func (s *RegistryService) Update(ctx context.Context, params *RegistryUpdatePara
 	return call[Done](ctx, s.client, http.MethodPost, "/settings/registry/save", nil, bodyOf(params))
 }
 
+// CancelMove: cancel the move. What has moved stays on the new servers, and the old servers take new work again. Scope: compute:write.
+func (s *ServersService) CancelMove(ctx context.Context) (*Done, error) {
+	return call[Done](ctx, s.client, http.MethodDelete, "/server-move", nil, nil)
+}
+
+// GetMove: the move of all data and services from old servers to new ones: what it needs before it can start, and how far it is. The phase is None when there is no move. Scope: compute:read.
+func (s *ServersService) GetMove(ctx context.Context) (*ServerMoveView, error) {
+	return call[ServerMoveView](ctx, s.client, http.MethodGet, "/server-move", nil, nil)
+}
+
+// ServerPlanMoveParams are what PlanMove can be told.
+type ServerPlanMoveParams struct {
+	// The servers to empty
+	Servers []string `json:"servers"`
+}
+
+// PlanMove: plan a move off servers. Nothing moves until it is started. Scope: compute:write.
+func (s *ServersService) PlanMove(ctx context.Context, params *ServerPlanMoveParams) (*Done, error) {
+	return call[Done](ctx, s.client, http.MethodPost, "/server-move", nil, bodyOf(params))
+}
+
+// StartMove: start the move, or start it again after it stopped. Each database stops for a short time while its last changes are copied. Scope: compute:write.
+func (s *ServersService) StartMove(ctx context.Context) (*Done, error) {
+	return call[Done](ctx, s.client, http.MethodPost, "/server-move/start", nil, nil)
+}
+
 // List: the servers Geass joins to the cluster, with the phase of each and, for one that failed, why. A server that has not joined is here and in no list of nodes. Scope: compute:read.
 func (s *ServersService) List(ctx context.Context) (*ServerList, error) {
 	return call[ServerList](ctx, s.client, http.MethodGet, "/servers", nil, nil)
@@ -1644,8 +1684,14 @@ func (s *ServersService) Create(ctx context.Context, params *ServerCreateParams)
 	return call[Named](ctx, s.client, http.MethodPost, "/servers", nil, bodyOf(params))
 }
 
+// ServerDeleteParams are what Delete can be told.
+type ServerDeleteParams struct {
+	// Delete the data that is on no other server. Without it, a server with the only copy of data is not removed
+	DeleteData *bool `json:"deleteData,omitempty"`
+}
+
 // Delete: remove a server that was added on its own: its services move elsewhere and a machine made for it is deleted. For a server that joined with a command, uninstall in the answer is what to run on the machine. Scope: compute:write.
-func (s *ServersService) Delete(ctx context.Context, name string) (*ServerRemoved, error) {
+func (s *ServersService) Delete(ctx context.Context, name string, params *ServerDeleteParams) (*ServerRemoved, error) {
 	return call[ServerRemoved](ctx, s.client, http.MethodDelete, "/servers/"+url.PathEscape(name), nil, map[string]any{"confirmName": name})
 }
 
@@ -2326,7 +2372,11 @@ type DatabaseSpec struct {
 	ExternalPort     int32           `json:"externalPort,omitempty"`
 	HighAvailability bool            `json:"highAvailability,omitempty"`
 	Instances        int32           `json:"instances,omitempty"`
-	Mode             string          `json:"mode,omitempty"`
+	// For Redis: whether its data is kept on a disk. Left out, it is
+	KeepData bool   `json:"keepData,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	// For MySQL: whether performance_schema is on. Left out, it is off
+	PerformanceSchema bool `json:"performanceSchema,omitempty"`
 	// InCluster or External
 	Placement   string           `json:"placement,omitempty"`
 	Project     string           `json:"project,omitempty"`
@@ -3175,6 +3225,38 @@ type ServerList struct {
 	Items []Server `json:"items"`
 }
 
+// ServerMoveView is part of what the API answers.
+type ServerMoveView struct {
+	FinishedAt *Time `json:"finishedAt,omitempty"`
+	// What the move does now, or why it stopped
+	Message string `json:"message,omitempty"`
+	// The servers that take what moves
+	NewServers []string `json:"newServers"`
+	// None, Checking, Ready, Moving, Stopped or Done
+	Phase string `json:"phase"`
+	// What keeps the move from starting
+	Problems []string `json:"problems"`
+	// The old servers
+	Servers   []string `json:"servers"`
+	StartedAt *Time    `json:"startedAt,omitempty"`
+	// The databases and volumes to copy
+	Volumes []ServerMoveVolume `json:"volumes"`
+	// What to know before the move starts
+	Warnings []string `json:"warnings"`
+}
+
+// ServerMoveVolume is part of what the API answers.
+type ServerMoveVolume struct {
+	Bytes     int64  `json:"bytes,omitempty"`
+	Database  bool   `json:"database"`
+	From      string `json:"from"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	// Waiting, Copying, Switching, Starting or Done
+	Phase string `json:"phase"`
+	To    string `json:"to,omitempty"`
+}
+
 // ServerRemoved is part of what the API answers.
 type ServerRemoved struct {
 	Name string `json:"name,omitempty"`
@@ -3298,6 +3380,10 @@ type TemplateVariable struct {
 	Generate string             `json:"generate,omitempty"`
 	Name     string             `json:"name"`
 	Value    string             `json:"value,omitempty"`
+}
+
+// Time is part of what the API answers.
+type Time struct {
 }
 
 // Token is part of what the API answers.
